@@ -1,0 +1,927 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>City Taxi</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@500&family=Bungee&display=swap" rel="stylesheet">
+<style>
+  body { margin:0; overflow:hidden; background:#1B2444; color:#F5F7FA; font:500 15px Barlow, sans-serif; }
+  .panel { position:fixed; left:16px; background:rgba(27,36,68,.85); border-radius:12px; padding:10px 16px; box-shadow:0 6px 20px rgba(0,0,0,.35); }
+  h1 { position:fixed; top:4px; left:20px; color:#FFC21A; font:28px Bungee, sans-serif; text-shadow:0 3px 0 #1B2444; }
+  #help { bottom:16px; }
+  #fps { position:fixed; top:16px; right:16px; background:rgba(27,36,68,.85); border-radius:8px; padding:6px 10px; }
+  #map { position:fixed; left:16px; bottom:70px; width:170px; height:170px; border:3px solid #F5F7FA; border-radius:14px; box-shadow:0 6px 20px rgba(0,0,0,.35); }
+  #score { top:58px; }
+  #money { display:block; color:#FFC21A; font:26px Bungee, sans-serif; }
+  #timer { position:fixed; top:16px; left:50%; transform:translateX(-50%); background:rgba(27,36,68,.85); border-radius:12px; padding:8px 18px; font:24px Bungee, sans-serif; }
+  #timer.low { background:#A8493A; }
+  #ride { position:fixed; right:16px; bottom:70px; width:230px; background:rgba(27,36,68,.9); border-radius:12px; padding:12px 16px; box-shadow:0 6px 20px rgba(0,0,0,.35); }
+  #bar { height:8px; margin-top:8px; background:#47406b; border-radius:4px; overflow:hidden; }
+  #fill { height:100%; background:#FFC21A; }
+  #pop { position:fixed; top:30%; width:100%; text-align:center; color:#FFC21A; font:38px Bungee, sans-serif; text-shadow:0 4px 0 #1B2444; opacity:0; pointer-events:none; }
+  #pop.show { animation:pop 1.8s; }
+  @keyframes pop { 0% { opacity:0; transform:scale(.5); } 15%,70% { opacity:1; transform:scale(1); } 100% { opacity:0; transform:translateY(-60px); } }
+  #over { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(27,36,68,.85); font-size:20px; }
+  #over[hidden], #ride[hidden] { display:none; }
+  #over h2 { margin:0; color:#FFC21A; font:36px Bungee, sans-serif; }
+  button { border:0; border-radius:10px; padding:12px 24px; background:#FFC21A; color:#1B2444; font:18px Bungee, sans-serif; cursor:pointer; box-shadow:0 4px 10px rgba(0,0,0,.4); transition:.15s; }
+  button:hover { transform:translateY(-3px); box-shadow:0 9px 18px rgba(0,0,0,.4); }
+  button:focus-visible { outline:3px solid #F5F7FA; outline-offset:3px; }
+  button:active { transform:translateY(1px); }
+  #touch { display:none; }
+  @media (max-width:700px), (pointer:coarse) {
+    #help { display:none; }
+    h1 { font-size:20px; }
+    #score { top:48px; }
+    #money { font-size:20px; }
+    #map { left:auto; right:12px; top:58px; bottom:auto; width:110px; height:110px; }
+    #ride { left:12px; right:auto; top:150px; bottom:auto; width:200px; }
+  }
+  @media (pointer:coarse) {
+    #touch { display:flex; justify-content:space-between; position:fixed; left:12px; right:12px; bottom:calc(16px + env(safe-area-inset-bottom)); pointer-events:none; }
+    #touch div { display:flex; gap:8px; align-items:flex-end; }
+    #touch button { pointer-events:auto; width:58px; height:64px; padding:0; font-size:20px; touch-action:none; user-select:none; -webkit-user-select:none; }
+    #touch button.small { font-size:11px; height:44px; }
+    @media (max-width:430px) { #touch div { gap:6px; } #touch button, #touch button.small { width:50px; } #touch button.small { font-size:9px; } }
+  }
+</style>
+</head>
+<body>
+<h1>City Taxi</h1>
+<div class="panel" id="score"><span id="money"></span><span id="rides"></span></div>
+<div id="timer"></div>
+<div id="ride" hidden><div id="who"></div><div id="info"></div><div id="bar"><div id="fill"></div></div></div>
+<div id="pop"></div>
+<div id="fps">-- fps</div>
+<canvas id="map" width="340" height="340"></canvas>
+<div id="touch">
+  <div><button data-key="ArrowLeft" aria-label="Steer left">◀</button><button data-key="ArrowRight" aria-label="Steer right">▶</button></div>
+  <div><button class="small" id="mute">Sound</button><button class="small" data-key="Space">Drift</button><button data-key="ArrowDown" aria-label="Brake or reverse">▼</button><button data-key="ArrowUp" aria-label="Accelerate">▲</button></div>
+</div>
+<div id="over" hidden><h2>Shift over</h2><p id="result"></p><button id="again">Start new shift</button></div>
+<div class="panel" id="help">Drive: W A S D or arrow keys &nbsp; Handbrake: Space &nbsp; Stop inside a ring to pick up or drop off &nbsp; Sound off/on: M</div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+// ---------- City size ----------
+const BLOCKS = 5, BLOCK = 30, ROAD = 12, PITCH = BLOCK + ROAD;
+const HALF = (BLOCKS * PITCH + ROAD) / 2;
+
+// ---------- Scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#47406b');
+scene.fog = new THREE.Fog('#47406b', 80, 260);
+const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.5, 500);
+const sky = new THREE.HemisphereLight('#b9c4ff', '#5a4038', 1.8);
+scene.add(sky);
+const sun = new THREE.DirectionalLight('#ffb37a', 1.8);
+sun.position.set(-60, 50, 30);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -50, right: 50, top: 50, bottom: -50, far: 160 });
+sun.shadow.bias = -0.0005;
+sun.shadow.normalBias = 0.05;
+scene.add(sun, sun.target);
+
+const mat = color => new THREE.MeshLambertMaterial({ color });
+const glow = color => new THREE.MeshBasicMaterial({ color });
+const shapes = {};
+function box(w, h, d, material, x, y, z, parent = scene) {
+  const key = w + ',' + h + ',' + d;
+  if (!shapes[key]) shapes[key] = new THREE.BoxGeometry(w, h, d);
+  const m = new THREE.Mesh(shapes[key], material);
+  m.position.set(x, y, z);
+  parent.add(m);
+  return m;
+}
+
+// ---------- Building textures (drawn in code) ----------
+function canvasTexture(w, h, draw) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  draw(c.getContext('2d'));
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+function facade(wall, pane, brick) {
+  return new THREE.MeshLambertMaterial({ map: canvasTexture(128, 128, g => {
+    g.fillStyle = wall; g.fillRect(0, 0, 128, 128);
+    if (brick) {
+      g.fillStyle = 'rgba(0,0,0,.2)';
+      for (let y = 0; y < 128; y += 8) {
+        g.fillRect(0, y, 128, 1);
+        for (let x = (y % 16); x < 128; x += 16) g.fillRect(x, y, 1, 8);
+      }
+    }
+    for (let x = 0; x < 2; x++) for (let y = 0; y < 2; y++) {
+      g.fillStyle = (x + y * 3) % 3 === 1 ? '#FFE3A3' : pane;
+      g.fillRect(x * 64 + (brick ? 18 : 4), y * 64 + (brick ? 14 : 4), brick ? 28 : 56, brick ? 38 : 56);
+    }
+  }) });
+}
+const styles = [
+  facade('#A8493A', '#2b3358', true),
+  facade('#8d5a45', '#2b3358', true),
+  facade('#2c5566', '#4FA9B8', false),
+  facade('#33406b', '#6f9fc4', false)
+];
+const roof = mat('#2a2d3f');
+const solids = []; // rectangles the taxi cannot drive through
+const stone = mat('#d8cfc0'), metal = mat('#7d8494');
+const awnings = ['#4FA9B8', '#A8493A', '#1B2444'].map(c => mat(c));
+
+function building(x, z, w, d, h, side) {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < uv.count; i++) {
+    const wide = i < 8 ? d : w; // first 8 points are the left and right faces
+    uv.setXY(i, uv.getX(i) * Math.round(wide / 6), uv.getY(i) * Math.round(h / 6));
+  }
+  const m = new THREE.Mesh(geo, [side, side, roof, roof, side, side]);
+  m.position.set(x, h / 2, z);
+  scene.add(m);
+  box(w + 0.5, 0.5, d + 0.5, stone, x, h + 0.1, z);       // roof ledge
+  box(3, 1.2, 2, metal, x + 2, h + 0.9, z - 2);           // rooftop unit
+  box(w + 0.9, 0.3, d + 0.9, awnings[Math.floor(h) % 3], x, 3.2, z); // shop awning
+  solids.push({ x1: x - w / 2, x2: x + w / 2, z1: z - d / 2, z2: z + d / 2 });
+}
+
+// ---------- Glow ----------
+const haloMap = canvasTexture(64, 64, g => {
+  const r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  r.addColorStop(0, 'rgba(255,255,255,.9)');
+  r.addColorStop(0.3, 'rgba(255,255,255,.35)');
+  r.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = r; g.fillRect(0, 0, 64, 64);
+});
+function halo(points, color, size, parent = scene) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+  const o = new THREE.Points(geo, new THREE.PointsMaterial({ map: haloMap, color, size,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  parent.add(o);
+  return o;
+}
+
+// ---------- Ground, roads, blocks ----------
+const asphalt = mat('#30333f');
+box(HALF * 2, 1, HALF * 2, asphalt, 0, -0.5, 0);
+const paint = mat('#F5F7FA'), pave = mat('#9a96a0'), grass = mat('#4e8a52');
+const trunk = mat('#6b4a32'), leaves = mat('#2f7044'), pole = mat('#20243a'), lamp = glow('#FFE3A3');
+const poolMat = new THREE.MeshBasicMaterial({ color: '#FFE3A3', transparent: true, opacity: 0.18, depthWrite: false });
+const crown = new THREE.IcosahedronGeometry(2.2, 1), pool0 = new THREE.CircleGeometry(3.5, 20);
+const lampSpots = [];
+const roadAt = i => -HALF + ROAD / 2 + i * PITCH;
+
+// lane dashes and zebra crossings
+for (let i = 0; i <= BLOCKS; i++) {
+  const r = roadAt(i);
+  for (let j = 0; j < BLOCKS; j++) {
+    const mid = roadAt(j) + PITCH / 2;
+    for (let s = -9; s <= 9; s += 6) {
+      box(0.25, 0.02, 3, paint, r, 0.02, mid + s);
+      box(3, 0.02, 0.25, paint, mid + s, 0.02, r);
+    }
+    for (const end of [-BLOCK / 2 + 1.5, BLOCK / 2 - 1.5])
+      for (let s = -4.5; s <= 4.5; s += 1.8) {
+        box(0.9, 0.02, 2.4, paint, r + s, 0.02, mid + end);
+        box(2.4, 0.02, 0.9, paint, mid + end, 0.02, r + s);
+      }
+  }
+}
+
+let seed = 7; // same city every time
+const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+for (let i = 0; i < BLOCKS; i++) for (let j = 0; j < BLOCKS; j++) {
+  const cx = roadAt(i) + PITCH / 2, cz = roadAt(j) + PITCH / 2;
+  box(BLOCK, 0.2, BLOCK, pave, cx, 0.1, cz); // sidewalk
+
+  if ((i * 3 + j * 2) % 7 === 1) { // park
+    box(BLOCK - 6, 0.1, BLOCK - 6, grass, cx, 0.23, cz);
+    box(BLOCK - 6, 0.05, 3, pave, cx, 0.3, cz);
+    for (const dx of [-7, 0, 7]) for (const dz of [-7, 7]) {
+      box(0.6, 2, 0.6, trunk, cx + dx, 1.2, cz + dz);
+      for (const [y, size] of [[3.4, 1], [4.9, 0.65]]) {
+        const top = new THREE.Mesh(crown, leaves);
+        top.position.set(cx + dx, y, cz + dz);
+        top.scale.setScalar(size);
+        scene.add(top);
+      }
+    }
+  } else {
+    for (const dx of [-6, 6]) for (const dz of [-6, 6]) {
+      const s = Math.floor(rand() * styles.length);
+      const h = s < 2 ? 8 + rand() * 8 : 14 + rand() * 18;
+      building(cx + dx, cz + dz, 11, 11, h, styles[s]);
+    }
+  }
+
+  // street lamps on two corners
+  for (const k of [-1, 1]) {
+    const x = cx + k * 14, z = cz + k * 14;
+    box(0.25, 5, 0.25, pole, x, 2.7, z);
+    box(0.8, 0.6, 0.8, lamp, x, 5.4, z);
+    box(1.1, 0.15, 1.1, pole, x, 5.8, z);
+    box(0.6, 0.5, 0.6, pole, x, 0.45, z);
+    lampSpots.push(x, 5.4, z);
+    const pool = new THREE.Mesh(pool0, poolMat);
+    pool.rotation.x = -Math.PI / 2;
+    pool.position.set(x, 0.32, z);
+    scene.add(pool);
+  }
+}
+
+// speckled textures drawn by code; the material colour tints them
+function speckle(material, repeat, tiles) {
+  const t = canvasTexture(128, 128, g => {
+    g.fillStyle = '#e8e8e8'; g.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 1800; i++) {
+      g.fillStyle = Math.random() < 0.5 ? 'rgba(0,0,0,.14)' : 'rgba(255,255,255,.35)';
+      g.fillRect(Math.random() * 128, Math.random() * 128, 2, 2);
+    }
+    if (tiles) {
+      g.fillStyle = 'rgba(0,0,0,.25)';
+      for (let k = 0; k < 128; k += 32) { g.fillRect(k, 0, 2, 128); g.fillRect(0, k, 128, 2); }
+    }
+  });
+  t.repeat.set(repeat, repeat);
+  t.anisotropy = 4;
+  material.map = t;
+}
+speckle(asphalt, 40);
+speckle(pave, 5, true);
+speckle(grass, 4);
+
+const lampGlow = halo(lampSpots, '#FFE3A3', 4);
+
+// low brick wall around the city
+for (const s of [-1, 1]) {
+  box(HALF * 2 + 2, 1.5, 1, styles[0], 0, 0.75, s * (HALF + 0.5));
+  box(1, 1.5, HALF * 2, styles[0], s * (HALF + 0.5), 0.75, 0);
+}
+
+// ---------- Taxi (front points to +z) ----------
+const taxi = new THREE.Group();
+scene.add(taxi);
+const yellow = new THREE.MeshLambertMaterial({ color: '#FFC21A', emissive: '#5a4300' }), black = mat('#15161c');
+box(2.2, 0.8, 4.4, yellow, 0, 0.9, 0, taxi);
+box(2, 0.75, 2.2, mat('#2b3358'), 0, 1.65, -0.3, taxi);
+box(2.05, 0.15, 2.25, yellow, 0, 2.1, -0.3, taxi);
+box(2.24, 0.2, 3, black, 0, 0.95, 0, taxi);
+const signFace = new THREE.MeshBasicMaterial({ map: canvasTexture(128, 48, g => {
+  g.fillStyle = '#FFE3A3'; g.fillRect(0, 0, 128, 48);
+  g.fillStyle = '#1B2444'; g.font = 'bold 34px sans-serif'; g.textAlign = 'center';
+  g.fillText('TAXI', 64, 36);
+}) });
+box(1.1, 0.4, 0.5, [black, black, black, black, signFace, signFace], 0, 2.38, -0.3, taxi);
+for (const x of [-0.7, 0.7]) {
+  box(0.5, 0.25, 0.1, lamp, x, 1, 2.21, taxi);
+  box(0.5, 0.25, 0.1, glow('#ff3b30'), x, 1, -2.21, taxi);
+}
+for (const z of [-2.25, 2.25]) box(2.3, 0.3, 0.25, mat('#c5cad6'), 0, 0.65, z, taxi); // bumpers
+for (const x of [-1.2, 1.2]) box(0.3, 0.2, 0.2, yellow, x, 1.45, 0.75, taxi);       // mirrors
+halo([-0.7, 1, 2.3, 0.7, 1, 2.3], '#FFE3A3', 1.5, taxi);
+halo([-0.7, 1, -2.3, 0.7, 1, -2.3], '#ff3b30', 1.3, taxi);
+const wheelGeo = new THREE.CylinderGeometry(0.55, 0.55, 0.45, 16).rotateZ(Math.PI / 2);
+const wheels = [];
+for (const z of [1.4, -1.4]) for (const x of [-1.1, 1.1]) {
+  const w = new THREE.Mesh(wheelGeo, black);
+  w.position.set(x, 0.55, z);
+  w.rotation.order = 'YXZ'; // steer first, then spin
+  box(0.47, 0.6, 0.15, mat('#9a96a0'), 0, 0, 0, w); // hubcap stripe shows spinning
+  taxi.add(w);
+  wheels.push(w);
+}
+
+// ---------- Controls ----------
+const keys = {};
+addEventListener('keydown', e => {
+  const onButton = e.target.tagName === 'BUTTON';
+  if (e.code.startsWith('Arrow') || (e.code === 'Space' && !onButton)) e.preventDefault();
+  keys[e.code] = true;
+});
+addEventListener('keyup', e => keys[e.code] = false);
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+for (const b of document.querySelectorAll('#touch [data-key]')) {
+  b.onpointerdown = () => { keys[b.dataset.key] = true; startSound(); };
+  b.onpointerup = b.onpointercancel = b.onpointerleave = () => keys[b.dataset.key] = false;
+  b.oncontextmenu = e => e.preventDefault();
+}
+document.getElementById('mute').onclick = () => { startSound(); muted = !muted; };
+const down = (...codes) => codes.some(c => keys[c]) ? 1 : 0;
+
+// ---------- Driving ----------
+const car = { x: roadAt(2) - 3, z: -10, vx: 0, vz: 0, angle: 0, steer: 0 };
+
+function drive(dt) {
+  const gas = over ? 0 : down('KeyW', 'ArrowUp'), brake = over ? 0 : down('KeyS', 'ArrowDown'), hand = down('Space') || over;
+  const turn = down('KeyA', 'ArrowLeft') - down('KeyD', 'ArrowRight');
+  car.steer += (turn - car.steer) * Math.min(1, dt * 8);
+
+  // split speed into forward and sideways parts
+  let fx = Math.sin(car.angle), fz = Math.cos(car.angle);
+  let forward = car.vx * fx + car.vz * fz;
+  const grip = Math.min(1, Math.abs(forward) / 8) * Math.sign(forward);
+  car.angle += car.steer * grip * (hand ? 2.8 : 1.8) * dt;
+
+  fx = Math.sin(car.angle); fz = Math.cos(car.angle);
+  forward = car.vx * fx + car.vz * fz;
+  let side = car.vx * -fz + car.vz * fx;
+
+  if (gas && !hand) forward += (forward < 0 ? 35 : 18) * (0.4 + 0.6 * weather.grip) * dt;
+  if (brake) forward -= (forward > 0 ? 35 : 10) * (0.4 + 0.6 * weather.grip) * dt;
+  forward *= Math.exp(-(hand ? 1.2 : 0.45) * dt); // rolling drag
+  forward = Math.max(-10, Math.min(32, forward));
+  side *= Math.exp(-(hand ? 1.3 : 8) * weather.grip * dt);       // less grip = drift
+
+  car.vx = fx * forward - fz * side;
+  car.vz = fz * forward + fx * side;
+  car.x += car.vx * dt;
+  car.z += car.vz * dt;
+  collide(fx, fz);
+  return forward;
+}
+
+// push the car out of walls and remove the speed going into them
+function bump(nx, nz, depth) {
+  car.x += nx * depth;
+  car.z += nz * depth;
+  const into = car.vx * nx + car.vz * nz;
+  if (into < -5) crash();
+  if (into < 0) { car.vx -= nx * into * 1.3; car.vz -= nz * into * 1.3; }
+}
+function collide(fx, fz) {
+  const R = 1.2;
+  for (const offset of [-1.2, 0, 1.2]) { // three circles along the car
+    for (const b of solids) {
+      const px = car.x + fx * offset, pz = car.z + fz * offset;
+      const dx = px - Math.max(b.x1, Math.min(b.x2, px));
+      const dz = pz - Math.max(b.z1, Math.min(b.z2, pz));
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0 && dist < R) bump(dx / dist, dz / dist, R - dist);
+    }
+    for (const c of traffic) for (const o of [-1.2, 0, 1.2]) {
+      const dx = car.x + fx * offset - (c.x + c.fx * o), dz = car.z + fz * offset - (c.z + c.fz * o);
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0 && dist < R * 2) bump(dx / dist, dz / dist, R * 2 - dist);
+    }
+    const px = car.x + fx * offset, pz = car.z + fz * offset, edge = HALF - R;
+    if (Math.abs(px) > edge) bump(-Math.sign(px), 0, Math.abs(px) - edge);
+    if (Math.abs(pz) > edge) bump(0, -Math.sign(pz), Math.abs(pz) - edge);
+  }
+}
+
+// ---------- Traffic lights ----------
+const DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const onGrid = (i, j) => i >= 0 && i <= BLOCKS && j >= 0 && j <= BLOCKS;
+const exits = (i, j) => DIRS.filter(([x, z]) => onGrid(i + x, j + z));
+const COLORS = ['#ff3b30', '#ffb000', '#35e06f']; // red, yellow, green
+const bulbs = [0, 1, 2, 3].map(() => COLORS.map(c => glow(c)));
+let signalTime = 0;
+const signalSpots = [0, 1, 2, 3].map(() => [[], [], []]);
+
+// 0 = red, 1 = yellow, 2 = green. alongX is 1 for east-west roads
+function light(group, alongX) {
+  const t = (signalTime + group * 5.5 + alongX * 11) % 22;
+  return t < 8 ? 2 : t < 10 ? 1 : 0;
+}
+const bulbGeo = new THREE.SphereGeometry(0.24, 10, 8);
+for (let i = 0; i <= BLOCKS; i++) for (let j = 0; j <= BLOCKS; j++) {
+  if (exits(i, j).length < 3) continue; // corners need no lights
+  for (const [dx, dz] of DIRS) {
+    if (!onGrid(i - dx, j - dz)) continue; // no road comes from that side
+    const x = roadAt(i) - dx * 7 - dz * 6.6, z = roadAt(j) - dz * 7 + dx * 6.6;
+    box(0.25, 4, 0.25, pole, x, 2, z);
+    box(0.7, 1.9, 0.7, pole, x, 4.8, z);
+    const n = (i + j) % 2 * 2 + Math.abs(dx), set = bulbs[n];
+    set.forEach((m, k) => {
+      const b = new THREE.Mesh(bulbGeo, m);
+      b.position.set(x - dx * 0.36, 5.4 - k * 0.6, z - dz * 0.36);
+      scene.add(b);
+      signalSpots[n][k].push(x - dx * 0.6, b.position.y, z - dz * 0.6);
+    });
+  }
+}
+const signalGlow = signalSpots.map(set => set.map((pts, k) => halo(pts, COLORS[k], 2.2)));
+function showLights() {
+  bulbs.forEach((set, n) => {
+    const on = light(Math.floor(n / 2), n % 2);
+    set.forEach((m, k) => m.color.set(COLORS[k]).multiplyScalar(k === on ? 1 : 0.12));
+    signalGlow[n].forEach((o, k) => o.visible = k === on);
+  });
+}
+
+// ---------- Traffic ----------
+const traffic = [];
+const paints = ['#A8493A', '#4FA9B8', '#F5F7FA', '#6b5ca5', '#4e8a52', '#8a8f9c'].map(mat);
+for (let n = 0; n < 24; n++) {
+  const g = new THREE.Group();
+  box(2.1, 0.8, 4.2, paints[n % paints.length], 0, 0.85, 0, g);
+  box(1.9, 0.7, 2, mat('#2b3358'), 0, 1.6, -0.3, g);
+  for (const z of [-1.35, 1.35]) for (const x of [-1.05, 1.05]) {
+    const w = new THREE.Mesh(wheelGeo, black);
+    w.position.set(x, 0.55, z);
+    g.add(w);
+  }
+  box(1.95, 0.12, 2.05, paints[n % paints.length], 0, 1.98, -0.3, g); // roof
+  for (const z of [-2.15, 2.15]) box(2.2, 0.25, 0.2, metal, 0, 0.6, z, g);
+  halo([-0.65, 0.95, 2.2, 0.65, 0.95, 2.2], '#FFE3A3', 1.3, g);
+  halo([-0.65, 0.95, -2.2, 0.65, 0.95, -2.2], '#ff3b30', 1.1, g);
+  for (const x of [-0.65, 0.65]) {
+    box(0.45, 0.2, 0.1, lamp, x, 0.95, 2.11, g);
+    box(0.45, 0.2, 0.1, glow('#ff3b30'), x, 0.95, -2.11, g);
+  }
+  scene.add(g);
+  traffic.push({ g });
+}
+
+// a point d units along the road from a crossing, in the right-hand lane
+const lane = (i, j, [dx, dz], d) => ({ x: roadAt(i) + dx * d - dz * 3, z: roadAt(j) + dz * d + dx * 3 });
+const chooseExit = (i, j, [dx, dz]) => pick(exits(i, j).filter(([x, z]) => x !== -dx || z !== -dz));
+
+function newSegment(c, i, j, dir) {
+  Object.assign(c, { i, j, dir, next: chooseExit(i + dir[0], j + dir[1], dir), turning: false, s: 0 });
+}
+function place(c) {
+  const { i, j, dir, next } = c, bi = i + dir[0], bj = j + dir[1];
+  if (!c.turning) {
+    const p = lane(i, j, dir, 6 + c.s);
+    Object.assign(c, { x: p.x, z: p.z, fx: dir[0], fz: dir[1] });
+  } else {
+    // curve through the crossing
+    const a = lane(bi, bj, dir, -6), b = lane(bi, bj, next, 6);
+    const straight = next[0] === dir[0] && next[1] === dir[1];
+    const m = straight ? { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 }
+      : { x: roadAt(bi) - (dir[1] + next[1]) * 3, z: roadAt(bj) + (dir[0] + next[0]) * 3 };
+    c.len = (Math.hypot(m.x - a.x, m.z - a.z) + Math.hypot(b.x - m.x, b.z - m.z) + Math.hypot(b.x - a.x, b.z - a.z)) / 2;
+    const t = Math.min(1, c.s / c.len), u = 1 - t;
+    c.x = u * u * a.x + 2 * u * t * m.x + t * t * b.x;
+    c.z = u * u * a.z + 2 * u * t * m.z + t * t * b.z;
+    const tx = u * (m.x - a.x) + t * (b.x - m.x), tz = u * (m.z - a.z) + t * (b.z - m.z);
+    const l = Math.hypot(tx, tz) || 1;
+    c.fx = tx / l; c.fz = tz / l;
+  }
+  c.g.position.set(c.x, 0, c.z);
+  c.g.rotation.y = Math.atan2(c.fx, c.fz);
+}
+const held = new Map(); // which car is using each crossing
+function resetTraffic() {
+  held.clear();
+  const free = [];
+  for (let i = 0; i <= BLOCKS; i++) for (let j = 0; j <= BLOCKS; j++)
+    for (const dir of exits(i, j)) {
+      const p = lane(i, j, dir, PITCH / 2);
+      if (Math.hypot(p.x - car.x, p.z - car.z) > 30) free.push([i, j, dir]);
+    }
+  for (const c of traffic) {
+    const [i, j, dir] = free.splice(Math.floor(Math.random() * free.length), 1)[0];
+    newSegment(c, i, j, dir);
+    Object.assign(c, { s: 12, v: 0 });
+    place(c);
+  }
+}
+
+// room left in front of car c before it reaches the thing at (x, z)
+function gapTo(c, x, z) {
+  const rx = x - c.x, rz = z - c.z;
+  const ahead = rx * c.fx + rz * c.fz, aside = Math.abs(rz * c.fx - rx * c.fz);
+  return ahead > 0 && ahead < 16 && aside < 2.4 ? ahead - 5.5 : Infinity;
+}
+function updateTraffic(dt) {
+  signalTime += dt;
+  showLights();
+  for (const c of traffic) {
+    let room = gapTo(c, car.x, car.z); // stop behind the taxi
+    for (const o of traffic) if (o !== c) room = Math.min(room, gapTo(c, o.x, o.z));
+
+    const bi = c.i + c.dir[0], bj = c.j + c.dir[1], key = bi + ',' + bj;
+    if (!c.turning && held.get(key) !== c) {
+      const toLine = 24.5 - c.s;
+      const red = exits(bi, bj).length > 2 && light((bi + bj) % 2, Math.abs(c.dir[0])) !== 2
+        && toLine > c.v * c.v / 30 - 0.3;
+      if (red || held.has(key)) room = Math.min(room, toLine);
+      else if (toLine < c.v * c.v / 30 + 2) held.set(key, c);
+    }
+    const want = Math.max(0, Math.min(10, room * 1.6));
+    c.v = want < c.v ? Math.max(want, c.v - 18 * dt) : Math.min(want, c.v + 5 * dt);
+    c.s += c.v * dt;
+
+    if (!c.turning && c.s >= PITCH - ROAD) { c.turning = true; c.s = 0; c.len = 12; }
+    place(c);
+    if (c.turning && c.s >= c.len) { held.delete(key); newSegment(c, bi, bj, c.next); place(c); }
+  }
+}
+
+// ---------- Sky ----------
+const cloudMap = canvasTexture(1024, 256, g => {
+  for (let i = 0; i < 28; i++) {
+    const cx = Math.random() * 1024, cy = 70 + Math.random() * 120;
+    for (let k = 0; k < 14; k++) {
+      const x = cx + Math.random() * 150 - 75, y = cy + Math.random() * 34 - 17, r = 18 + Math.random() * 28;
+      for (const wrap of [-1024, 0, 1024]) {
+        const f = g.createRadialGradient(x + wrap, y, 0, x + wrap, y, r);
+        f.addColorStop(0, 'rgba(255,255,255,.35)');
+        f.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = f;
+        g.fillRect(x + wrap - r, y - r, r * 2, r * 2);
+      }
+    }
+  }
+});
+const skyU = { horizon: { value: new THREE.Color() }, warm: { value: new THREE.Color() },
+  top: { value: new THREE.Color() }, tint: { value: new THREE.Color() },
+  cover: { value: 1 }, drift: { value: 0 }, clouds: { value: cloudMap } };
+const dome = new THREE.Mesh(new THREE.SphereGeometry(400, 32, 16), new THREE.ShaderMaterial({
+  uniforms: skyU, side: THREE.BackSide, depthWrite: false,
+  vertexShader: `varying vec3 dir; varying vec2 vUv;
+    void main() { dir = normalize(position); vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform vec3 horizon, warm, top, tint; uniform float cover, drift; uniform sampler2D clouds;
+    varying vec3 dir; varying vec2 vUv;
+    void main() {
+      float h = max(dir.y, 0.0);
+      vec3 c = mix(horizon, warm, smoothstep(0.0, 0.12, h));
+      c = mix(c, top, smoothstep(0.12, 0.6, h));
+      float v = h * 2.2;
+      float a = texture2D(clouds, vec2(vUv.x * 2.0 + drift, v)).a * step(v, 1.0);
+      gl_FragColor = vec4(mix(c, tint, a * cover), 1.0);
+      #include <colorspace_fragment>
+    }`
+}));
+dome.renderOrder = -1;
+scene.add(dome);
+const SKIES = { // middle colour, top colour, cloud colour, cloud amount
+  Sunset: ['#e8825a', '#1B2444', '#ffc4a3', 0.9], Rain: ['#4a5366', '#222a3c', '#8b93a6', 1],
+  Fog: ['#9aa0ae', '#9aa0ae', '#9aa0ae', 0], Night: ['#1B2444', '#050818', '#3a4470', 0.6],
+  Snow: ['#a9b2ca', '#66708f', '#e8ecf5', 1]
+};
+
+// ---------- Weather ----------
+const WEATHER = [
+  { name: 'Sunset', sky: '#47406b', near: 80, far: 260, amb: 1.8, sun: 1.8, grip: 1 },
+  { name: 'Rain', sky: '#3b4456', near: 40, far: 170, amb: 1.4, sun: 0.5, grip: 0.55 },
+  { name: 'Fog', sky: '#9aa0ae', near: 12, far: 80, amb: 1.7, sun: 0.6, grip: 1 },
+  { name: 'Night', sky: '#0d1230', near: 60, far: 220, amb: 0.6, sun: 0.15, grip: 1 },
+  { name: 'Snow', sky: '#8d98b4', near: 40, far: 180, amb: 2, sun: 0.7, grip: 0.3 }
+];
+let weather = WEATHER[0];
+
+const headlight = new THREE.SpotLight('#FFE3A3', 0, 45, 0.55, 0.5, 0);
+headlight.position.set(0, 1.4, 2);
+headlight.target.position.set(0, 0, 14);
+taxi.add(headlight, headlight.target);
+
+// falling drops and flakes in a box around the taxi
+const COUNT = 1200;
+const drops = Array.from({ length: COUNT }, () => [Math.random() * 60 - 30, Math.random() * 25, Math.random() * 60 - 30]);
+function cloud(Type, points, material) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(COUNT * points * 3), 3));
+  const o = new Type(geo, material);
+  o.frustumCulled = false;
+  scene.add(o);
+  return o;
+}
+const rain = cloud(THREE.LineSegments, 2, new THREE.LineBasicMaterial({ color: '#b8d4ff', transparent: true, opacity: 0.6 }));
+const snow = cloud(THREE.Points, 1, new THREE.PointsMaterial({ color: '#ffffff', size: 0.25 }));
+
+function setWeather(n) {
+  weather = WEATHER[n % WEATHER.length];
+  const white = weather.name === 'Snow', night = weather.name === 'Night';
+  const [warm, top, tint, cover] = SKIES[weather.name];
+  skyU.horizon.value.set(weather.sky);
+  skyU.warm.value.set(warm);
+  skyU.top.value.set(top);
+  skyU.tint.value.set(tint);
+  skyU.cover.value = cover;
+  lampGlow.material.opacity = night || weather.name === 'Fog' ? 1 : 0.55;
+  scene.fog.color.set(weather.sky);
+  scene.fog.near = weather.near;
+  scene.fog.far = weather.far;
+  sky.intensity = weather.amb;
+  sun.intensity = weather.sun;
+  asphalt.color.set(white ? '#777d8c' : weather.name === 'Rain' ? '#1d2130' : '#30333f');
+  pave.color.set(white ? '#e8ecf5' : '#9a96a0');
+  grass.color.set(white ? '#f5f7fa' : '#4e8a52');
+  leaves.color.set(white ? '#cfdcd8' : '#2f7044');
+  roof.color.set(white ? '#eef1f8' : '#2a2d3f');
+  for (const m of styles) {
+    m.emissive.set(night ? '#ffffff' : '#000000');
+    m.emissiveMap = m.map;
+    m.emissiveIntensity = 0.45;
+  }
+  poolMat.opacity = night ? 0.4 : 0.18;
+  headlight.intensity = night ? 3 : weather.name === 'Fog' ? 1.5 : 0;
+  rain.visible = weather.name === 'Rain';
+  snow.visible = white;
+}
+function updateSky(dt) {
+  const o = rain.visible ? rain : snow.visible ? snow : null;
+  if (!o) return;
+  const pos = o.geometry.attributes.position, fall = rain.visible ? 30 : 4;
+  drops.forEach((d, i) => {
+    d[1] = (d[1] - fall * dt + 25) % 25;
+    const x = car.x + d[0] + (snow.visible ? Math.sin(d[1] + i) * 0.5 : 0), z = car.z + d[2];
+    if (rain.visible) {
+      pos.setXYZ(i * 2, x, d[1], z);
+      pos.setXYZ(i * 2 + 1, x, d[1] + 1, z);
+    } else pos.setXYZ(i, x, d[1], z);
+  });
+  pos.needsUpdate = true;
+}
+
+// ---------- Mini map (same way up as your starting view) ----------
+const mapCtx = document.getElementById('map').getContext('2d');
+const K = 340 / (HALF * 2);
+const mapX = x => (HALF - x) * K, mapY = z => (HALF - z) * K;
+function drawMap() {
+  mapCtx.fillStyle = '#1B2444';
+  mapCtx.fillRect(0, 0, 340, 340);
+  for (let i = 0; i < BLOCKS; i++) for (let j = 0; j < BLOCKS; j++) {
+    mapCtx.fillStyle = (i * 3 + j * 2) % 7 === 1 ? '#4e8a52' : '#A8493A';
+    const x = roadAt(i) + PITCH / 2, z = roadAt(j) + PITCH / 2;
+    mapCtx.fillRect(mapX(x) - BLOCK * K / 2, mapY(z) - BLOCK * K / 2, BLOCK * K, BLOCK * K);
+  }
+  const dot = (x, z, r, color) => {
+    mapCtx.fillStyle = color;
+    mapCtx.beginPath();
+    mapCtx.arc(mapX(x), mapY(z), r, 0, Math.PI * 2);
+    mapCtx.fill();
+  };
+  for (const c of traffic) dot(c.x, c.z, 3, '#F5F7FA');
+  dot(target.x, target.z, 10, ride.riding ? '#4FA9B8' : '#FFE3A3');
+  mapCtx.save();
+  mapCtx.translate(mapX(car.x), mapY(car.z));
+  mapCtx.rotate(-car.angle);
+  mapCtx.fillStyle = '#FFC21A';
+  mapCtx.strokeStyle = '#15161c';
+  mapCtx.lineWidth = 3;
+  mapCtx.beginPath();
+  mapCtx.moveTo(0, -13); mapCtx.lineTo(9, 10); mapCtx.lineTo(-9, 10);
+  mapCtx.closePath();
+  mapCtx.stroke();
+  mapCtx.fill();
+  mapCtx.restore();
+}
+
+// ---------- Engine sound ----------
+let audio, engine, filter, volume, muted = false;
+function startSound() {
+  if (!audio) {
+    audio = new AudioContext();
+    engine = audio.createOscillator();
+    engine.type = 'sawtooth';
+    filter = audio.createBiquadFilter();
+    volume = audio.createGain();
+    volume.gain.value = 0;
+    engine.connect(filter).connect(volume).connect(audio.destination);
+    engine.start();
+  }
+  audio.resume();
+}
+addEventListener('keydown', e => {
+  startSound(); // browsers only allow sound after a key or click
+  if (e.code === 'KeyM' && !e.repeat) muted = !muted;
+});
+addEventListener('blur', () => audio?.suspend());
+addEventListener('focus', () => audio?.resume());
+function updateSound(speed) {
+  if (!audio) return;
+  const v = Math.abs(speed), gas = over ? 0 : down('KeyW', 'ArrowUp'), now = audio.currentTime;
+  engine.frequency.setTargetAtTime(40 + v * 3.5 + gas * 15, now, 0.08);
+  filter.frequency.setTargetAtTime(250 + v * 20 + gas * 200, now, 0.08);
+  volume.gain.setTargetAtTime(muted || over ? 0 : 0.05 + gas * 0.04, now, 0.1);
+}
+
+// ---------- Rides, fares and tips ----------
+const SHIFT = 180; // seconds
+const el = id => document.getElementById(id);
+const NAMES = ['Maya', 'Leo', 'Priya', 'Sam', 'Nora', 'Omar', 'June', 'Theo'];
+const PLACES = ['Library', 'Station', 'Museum', 'Cafe', 'Cinema', 'Market', 'Hotel', 'School'];
+const pick = list => list[Math.floor(Math.random() * list.length)];
+
+function marker(color) {
+  const g = new THREE.Group();
+  const m = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false });
+  const ring = new THREE.Mesh(new THREE.RingGeometry(3.2, 4, 40), m);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.36;
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 3.6, 5, 40, 1, true),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }));
+  beam.position.y = 2.5;
+  g.add(ring, beam);
+  scene.add(g);
+  return g;
+}
+const pickupRing = marker('#FFE3A3'), dropRing = marker('#4FA9B8');
+
+const person = new THREE.Group();
+box(0.8, 1.3, 0.5, mat('#A8493A'), 0, 0.9, 0, person);
+box(0.55, 0.55, 0.55, mat('#e0ac82'), 0, 1.85, 0, person);
+scene.add(person);
+
+const arrow = new THREE.Group(), arrowMat = glow('#FFE3A3');
+box(0.35, 0.15, 1.2, arrowMat, 0, 0, -0.4, arrow);
+const tipCone = new THREE.Mesh(new THREE.ConeGeometry(0.6, 1, 4).rotateX(Math.PI / 2), arrowMat);
+tipCone.position.z = 0.7;
+arrow.add(tipCone);
+scene.add(arrow);
+
+// a kerbside stop beside a random block
+function spot() {
+  const cx = roadAt(Math.floor(Math.random() * BLOCKS)) + PITCH / 2;
+  const cz = roadAt(Math.floor(Math.random() * BLOCKS)) + PITCH / 2;
+  const sign = pick([-1, 1]), along = Math.random() * 16 - 8, acrossX = Math.random() < 0.5;
+  const at = d => acrossX ? { x: cx + sign * d, z: cz + along } : { x: cx + along, z: cz + sign * d };
+  return { ...at(BLOCK / 2 + 2.5), walk: at(BLOCK / 2 - 1) };
+}
+function farFrom(p) {
+  let s;
+  do s = spot(); while (Math.hypot(s.x - p.x, s.z - p.z) < 70);
+  return s;
+}
+
+let money, rides, timeLeft, started, over, ride, target, lastCrash = 0, time = 0;
+
+function newPassenger() {
+  ride = { name: pick(NAMES), riding: false };
+  target = farFrom(car);
+  pickupRing.position.set(target.x, 0, target.z);
+  person.position.set(target.walk.x, 0.2, target.walk.z);
+  pickupRing.visible = person.visible = true;
+  dropRing.visible = false;
+  el('ride').hidden = true;
+}
+function startRide() {
+  const from = target;
+  target = farFrom(from);
+  const dist = Math.abs(target.x - from.x) + Math.abs(target.z - from.z); // distance by road
+  const fare = 4 + dist * 0.05;
+  Object.assign(ride, { riding: true, fare, maxTip: fare * 0.6, tip: 1, par: dist / 14 + 4, age: 0, place: pick(PLACES) });
+  dropRing.position.set(target.x, 0, target.z);
+  dropRing.visible = true;
+  pickupRing.visible = person.visible = false;
+  el('ride').hidden = false;
+  popup(ride.name + ' is in!');
+}
+function popup(text) {
+  el('pop').textContent = text;
+  el('pop').classList.remove('show');
+  void el('pop').offsetWidth; // restarts the animation
+  el('pop').classList.add('show');
+}
+function crash() {
+  if (!ride || !ride.riding || over || time - lastCrash < 1) return;
+  lastCrash = time;
+  ride.tip = Math.max(0, ride.tip - 0.25);
+  popup('Crash! Tip down');
+}
+
+function update(dt, speed) {
+  time += dt;
+  if (!over && down('KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight')) started = true;
+  if (started && !over) {
+    timeLeft = Math.max(0, timeLeft - dt);
+    if (ride.riding) {
+      ride.age += dt;
+      if (ride.age > ride.par) ride.tip = Math.max(0, ride.tip - dt / ride.par); // running late
+    }
+    const near = Math.hypot(target.x - car.x, target.z - car.z) < 4 && Math.abs(speed) < 3;
+    if (near && !ride.riding) startRide();
+    else if (near) {
+      const tip = ride.maxTip * ride.tip;
+      money += ride.fare + tip;
+      rides++;
+      setWeather(rides);
+      popup('+$' + (ride.fare + tip).toFixed(2) + ' \u00b7 ' + weather.name);
+      newPassenger();
+    }
+    if (timeLeft === 0) {
+      over = true;
+      el('result').textContent = 'You earned $' + money.toFixed(2) + ' from ' + rides + ' rides.';
+      el('over').hidden = false;
+      el('again').focus();
+    }
+  }
+
+  const meters = Math.round(Math.hypot(target.x - car.x, target.z - car.z));
+  arrow.position.set(car.x, 4.2 + Math.sin(time * 4) * 0.15, car.z);
+  arrow.rotation.y = Math.atan2(target.x - car.x, target.z - car.z);
+  arrowMat.color.set(ride.riding ? '#4FA9B8' : '#FFE3A3');
+  pickupRing.scale.x = pickupRing.scale.z = dropRing.scale.x = dropRing.scale.z = 1 + Math.sin(time * 3) * 0.07;
+
+  el('money').textContent = '$' + money.toFixed(2);
+  el('rides').textContent = rides + ' rides';
+  const sec = Math.ceil(timeLeft);
+  el('timer').textContent = Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+  el('timer').classList.toggle('low', sec <= 20);
+  if (ride.riding) {
+    el('who').textContent = ride.name + ' \u2192 ' + ride.place + ' (' + meters + ' m)';
+    el('info').textContent = 'Fare $' + ride.fare.toFixed(2) + ' + tip $' + (ride.maxTip * ride.tip).toFixed(2);
+    el('fill').style.width = ride.tip * 100 + '%';
+  }
+}
+
+function newShift() {
+  money = rides = 0;
+  timeLeft = SHIFT;
+  started = over = false;
+  Object.assign(car, { x: roadAt(2) - 3, z: -10, vx: 0, vz: 0, angle: 0, steer: 0 });
+  for (const k in keys) keys[k] = false;
+  el('over').hidden = true;
+  resetTraffic();
+  setWeather(0);
+  newPassenger();
+}
+el('again').onclick = () => { el('again').blur(); newShift(); };
+newShift();
+
+// ---------- Instancing: draw repeated still objects in one go ----------
+const repeats = {};
+for (const m of scene.children) {
+  if (!m.isMesh || Array.isArray(m.material) || m === dome) continue;
+  (repeats[m.geometry.uuid + m.material.uuid] ||= []).push(m);
+}
+for (const list of Object.values(repeats)) {
+  if (list.length < 2) continue;
+  const many = new THREE.InstancedMesh(list[0].geometry, list[0].material, list.length);
+  list.forEach((m, i) => { m.updateMatrix(); many.setMatrixAt(i, m.matrix); scene.remove(m); });
+  scene.add(many);
+}
+scene.traverse(o => {
+  if (!o.isMesh || o === dome) return;
+  const lit = Array.isArray(o.material) || o.material.isMeshLambertMaterial;
+  const size = o.geometry.parameters;
+  o.receiveShadow = lit;
+  o.castShadow = lit && !(size.height <= 0.2) && !(size.width > 100);
+});
+let frames = 0, since = performance.now();
+function countFrames(dt) {
+  skyU.drift.value += dt * 0.004;
+  dome.position.copy(camera.position);
+  sun.position.set(car.x - 30, 45, car.z + 20);
+  sun.target.position.set(car.x, 0, car.z);
+  frames++;
+  const now = performance.now();
+  if (now - since >= 500) {
+    el('fps').textContent = Math.round(frames * 1000 / (now - since)) + ' fps';
+    frames = 0; since = now;
+  }
+}
+
+// ---------- Camera and main loop ----------
+const camPos = new THREE.Vector3(car.x, 7, car.z - 13);
+const inside = (x, z) => solids.some(b => x > b.x1 - 0.5 && x < b.x2 + 0.5 && z > b.z1 - 0.5 && z < b.z2 + 0.5);
+const clock = new THREE.Clock();
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  let speed = 0;
+  for (let i = 0; i < 3; i++) speed = drive(dt / 3);
+
+  updateTraffic(dt);
+  update(dt, speed);
+  updateSky(dt);
+  updateSound(speed);
+  drawMap();
+  taxi.position.set(car.x, 0, car.z);
+  taxi.rotation.y = car.angle;
+  wheels.forEach((w, i) => {
+    w.rotation.x += speed * dt / 0.55;
+    if (i < 2) w.rotation.y = car.steer * 0.45;
+  });
+
+  const fx = Math.sin(car.angle), fz = Math.cos(car.angle);
+  camPos.lerp(new THREE.Vector3(car.x - fx * 13, 7, car.z - fz * 13), 1 - Math.exp(-5 * dt));
+  // move the camera closer if a building is in the way
+  let t = 0;
+  while (t < 1 && !inside(car.x + (camPos.x - car.x) * (t + 0.05), car.z + (camPos.z - car.z) * (t + 0.05))) t += 0.05;
+  t = Math.min(t, 1);
+  camera.position.set(car.x + (camPos.x - car.x) * t, camPos.y, car.z + (camPos.z - car.z) * t);
+  camera.lookAt(car.x + fx * 6, 1, car.z + fz * 6);
+  countFrames(dt);
+  renderer.render(scene, camera);
+});
+
+function fit() {
+  camera.aspect = innerWidth / innerHeight;
+  camera.fov = camera.aspect < 1 ? 72 : 60; // wider view on a tall phone
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+}
+addEventListener('resize', fit);
+fit();
+</script>
+</body>
+</html>
